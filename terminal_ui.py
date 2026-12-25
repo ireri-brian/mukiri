@@ -81,7 +81,10 @@ def format_battery_readout(battery):
         return "N/A"
     pct = battery["percentage"]
     if battery.get("plugged_in"):
-        return f"{pct}% | AC"
+        if pct >= 100:
+            return f"{pct}% | FULL"
+        full_at = battery.get("predicted_full") or "--:--"
+        return f"{pct}% | AC | FULL {full_at}"
     os_off = battery.get("predicted_shutdown") or "--:--"
     grd_off = battery.get("gradient_shutdown") or "--:--"
     return f"{pct}% | OFF {os_off} | GRD {grd_off}"
