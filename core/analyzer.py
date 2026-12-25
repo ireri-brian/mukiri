@@ -1,6 +1,6 @@
 from config import(
     RAM_WARNING,
-    CPU_WARNING
+    CPU_WARNING,
     DISK_WARNING
 )
 
@@ -30,7 +30,7 @@ def analyze_system(data):
 
         return {
             "status": "IKO BANGO BIE ",
-            "warnings": []
+            "warnings": [],
             "message": "kitu ina feel fine thankyou ,,,,eeee"
         }
 
