@@ -1,5 +1,6 @@
 import ctypes
 import json
+import sys
 import threading
 import time
 import tkinter as tk
@@ -86,6 +87,30 @@ def format_battery_readout(battery):
     return f"{pct}% | OFF {os_off} | GRD {grd_off}"
 
 
+class RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", ctypes.c_long),
+        ("top", ctypes.c_long),
+        ("right", ctypes.c_long),
+        ("bottom", ctypes.c_long),
+    ]
+
+
+def get_work_area(root):
+    """Returns (left, top, right, bottom) excluding the Windows taskbar."""
+    try:
+        SPI_GETWORKAREA = 0x0030
+        rect = RECT()
+        ok = ctypes.windll.user32.SystemParametersInfoW(
+            SPI_GETWORKAREA, 0, ctypes.byref(rect), 0
+        )
+        if ok:
+            return rect.left, rect.top, rect.right, rect.bottom
+    except Exception:
+        pass
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
 def apply_windows_rounded_corners(root):
     """Best-effort Windows 11 rounded corners for the floating glass overlay."""
     try:
@@ -105,15 +130,16 @@ def apply_windows_rounded_corners(root):
 
 
 class MukiriCRTTerminal:
-    def __init__(self, root):
+    def __init__(self, root, position="bottom"):
         self.root = root
+        self.position = position  # "top" or "bottom"
         self.root.title("MUKIRI")
         self.root.configure(bg=GLASS_BG)
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", IDLE_ALPHA)
 
-        self.collapsed_height = 54
+        self.collapsed_height = 28
         self.expanded_height = 260
         self.output_open = False
 
@@ -133,7 +159,7 @@ class MukiriCRTTerminal:
 
         self.agent = MukiriAgent()
         self._build_ui()
-        self._position_top_full(self.collapsed_height)
+        self._position_bar(self.collapsed_height)
         apply_windows_rounded_corners(self.root)
         self._apply_click_through(True)
         self._bind_hover_and_drag()
@@ -149,11 +175,19 @@ class MukiriCRTTerminal:
         self.root.after(150, self._check_hover_loop)
         self.root.after(100, self._check_hotkey_loop)
 
-    def _position_top_full(self, height):
-        screen_w = self.root.winfo_screenwidth()
-        right_clearance = 160  # Leave room for window minimize/maximize/close buttons
-        w = max(480, screen_w - right_clearance)
-        self.root.geometry(f"{w}x{height}+0+0")
+    def _position_bar(self, height):
+        left, top, right, bottom = get_work_area(self.root)
+        avail_w = right - left
+        if self.position == "bottom":
+            w = max(480, avail_w)
+            x = left
+            y = max(top, bottom - height)
+        else:
+            right_clearance = 160  # Leave room for window minimize/maximize/close buttons
+            w = max(480, avail_w - right_clearance)
+            x = left
+            y = top
+        self.root.geometry(f"{w}x{height}+{x}+{y}")
 
     def _build_ui(self):
         # Outer glass border frame
@@ -266,9 +300,8 @@ class MukiriCRTTerminal:
         )
         self.ghost_label.pack(side=tk.RIGHT)
 
-        # LINE 2: command input on left + status/Swahili message on right
+        # LINE 2: command input on left + status/Swahili message on right (hidden in 1-line mode)
         self.line2 = tk.Frame(self.shell, bg=GLASS_CARD)
-        self.line2.pack(fill=tk.X, padx=10, pady=(1, 4))
 
         tk.Label(
             self.line2,
@@ -353,9 +386,11 @@ class MukiriCRTTerminal:
         pct = int(round(self.base_alpha * 100))
         if enabled:
             self.ghost_label.configure(text=f"GHOST {pct}% [Ctrl+Alt+M]", fg=TEXT_DIM)
+            self._set_output_open(False)
             self._set_hover_state(False)
         else:
             self.ghost_label.configure(text=f"INTERACTIVE {pct}% [Ctrl+Alt+M]", fg=ACCENT)
+            self._set_output_open(True)
             self._set_hover_state(True)
             self.entry.focus_force()
 
@@ -437,14 +472,19 @@ class MukiriCRTTerminal:
         x = self.root.winfo_x()
         y = self.root.winfo_y()
         w = self.root.winfo_width()
+        _, top, _, bottom = get_work_area(self.root)
         if open_state:
+            self.line2.pack(fill=tk.X, padx=10, pady=(1, 4))
             self.output.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 8))
             self.toggle_btn.configure(text="▴")
-            self.root.geometry(f"{w}x{self.expanded_height}+{x}+{y}")
+            new_y = max(top, bottom - self.expanded_height) if self.position == "bottom" else y
+            self.root.geometry(f"{w}x{self.expanded_height}+{x}+{new_y}")
         else:
             self.output.pack_forget()
+            self.line2.pack_forget()
             self.toggle_btn.configure(text="▾")
-            self.root.geometry(f"{w}x{self.collapsed_height}+{x}+{y}")
+            new_y = max(top, bottom - self.collapsed_height) if self.position == "bottom" else y
+            self.root.geometry(f"{w}x{self.collapsed_height}+{x}+{new_y}")
 
     def _toggle_output(self):
         self._set_output_open(not self.output_open)
@@ -583,11 +623,12 @@ class MukiriCRTTerminal:
         self.root.destroy()
 
 
-def launch_crt():
+def launch_crt(position="bottom"):
     root = tk.Tk()
-    MukiriCRTTerminal(root)
+    MukiriCRTTerminal(root, position=position)
     root.mainloop()
 
 
 if __name__ == "__main__":
-    launch_crt()
+    pos = "top" if "--top" in sys.argv else "bottom"
+    launch_crt(position=pos)

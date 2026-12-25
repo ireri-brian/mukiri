@@ -6,7 +6,8 @@ from agent import MukiriAgent
 def main():
     if "--cli" not in sys.argv:
         from terminal_ui import launch_crt
-        launch_crt()
+        position = "top" if "--top" in sys.argv else "bottom"
+        launch_crt(position=position)
         return
 
     agent = MukiriAgent()
