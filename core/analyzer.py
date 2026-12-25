@@ -6,7 +6,7 @@ from config import(
 
 def analyze_system(data):
 
-    warning = []
+    warnings = []
 
     if data ["cpu"] >= CPU_WARNING:
 
@@ -14,19 +14,19 @@ def analyze_system(data):
             "EEIII CPU USAGE VERY HIGH KIJANA"
         )
 
-    if data ["ram"] >= CPU_WARNING:
+    if data ["ram"] >= RAM_WARNING:
 
         warnings.append(
             "EEIII RAM USAGE VERY HIGH KIJANA NUNUA RAM INGINE BOIS"
         )
 
-    if data ["disk"] >= CPU_WARNING:
+    if data ["disk"] >= DISK_WARNING:
 
         warnings.append(
             "NUNUA 1 GB SSD BRO IT AINT THAT EXPENSIVE"
         )
      
-    if not warning:
+    if not warnings:
 
         return {
             "status": "IKO BANGO BIE ",

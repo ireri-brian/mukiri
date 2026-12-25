@@ -18,7 +18,7 @@ def initialize_database():
     cursor = connection.cursor()
 
     cursor.execute("""  
-        CREATE TABLE IF NOT EXIST system_history (
+        CREATE TABLE IF NOT EXISTS system_history (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp TEXT,
         cpu REAL,
@@ -30,7 +30,7 @@ def initialize_database():
     """)
 
     cursor.execute(""" 
-        CREATE TABLE IF NOT EXIST agent_logs (
+        CREATE TABLE IF NOT EXISTS agent_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             timestamp TEXT, 
             command TEXT,
@@ -38,14 +38,33 @@ def initialize_database():
         )
      """)
 
-     connection.commit()
-     connection.close()
+    connection.commit()
+    connection.close()
+
+def save_snapshot(data):
+
+    connection = connect()
+    cursor = connection.cursor()
+    cursor.execute("""
+        INSERT INTO system_history
+        (timestamp, cpu, ram, disk, process_count)
+        VALUES (?, ?, ?, ?, ?)
+    """, (
+        datetime.now().isoformat(),
+        data["cpu"],
+        data["ram"],
+        data["disk"],
+        data["processes"]
+    ))
+
+    connection.commit()
+    connection.close()
 
 def  save_log(command, response):
 
     connection = connect()
     cursor = connection.cursor()
-    cursor.executr(""" 
+    cursor.execute(""" 
             INSERT INTO agent_logs
             (timestamp, command, response)
 

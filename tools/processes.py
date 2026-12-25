@@ -8,8 +8,8 @@ def get_running_processes():
 
         try: 
             processes.append(process.info)
-               except (psutil.NoSuchProcess, psutil.AccessDenied):
-                continue
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
     return processes
 
 def get_top_memory_processes(limit=30):
@@ -17,9 +17,9 @@ def get_top_memory_processes(limit=30):
     processes = get_running_processes()
 
     processes.sort(
-        key=lamda item:
+        key=lambda item:
         item.get("memory_percent") or 0,
-            reverse=True
+        reverse=True
     )
 
     return processes[:limit]

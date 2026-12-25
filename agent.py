@@ -25,11 +25,11 @@ class MukiriAgent:
     def process(self, command):
 
         command = command.strip().lower()
-          
-          if not command: 
-             return "please give me a command to execute"
 
-          if command in ["help", "commands"]:
+        if not command:
+            return "please give me a command to execute"
+
+        if command in ["help", "commands"]:
             return """ 
             AVAILABLE COMMANDS
 
@@ -47,49 +47,47 @@ class MukiriAgent:
                 exit     - hibernate mukiri
             """
 
-           elif command == "health":
+        elif command == "health":
 
-             data = take_snapshot()
+            data = take_snapshot()
 
-             save_snapshot(data)
+            save_snapshot(data)
 
-             result = analyze_system(data)
+            result = analyze_system(data)
 
-             save_log(command, result)
+            save_log(command, result)
 
-             return result
-           
-           elif command == "monitor"
-                 from tools.monitor import monitor_system
+            return result
 
-                  readings = monitor_system(
-                    duration=30
-                    interval=1
-                  )
+        elif command == "monitor":
+            from tools.monitor import monitor_system
 
-                 for reading in readings: 
-                    save_snapshot(reading)
+            readings = monitor_system(
+                duration=None,
+                interval=1,
+                callback=save_snapshot
+            )
 
-                 return {
-                    "message": "Monitoring completed"
-                    "readings": len(readings)
-                 }
-           
-           elif command == "history": 
-               return get_history(10)
-           
-           elif command == "top":
-               result = execute_tool("top_processes")
+            return {
+                "message": "Monitoring completed",
+                "readings": len(readings)
+            }
 
-           else: 
+        elif command == "history":
+            return get_history(10)
+
+        elif command == "top":
+            result = execute_tool("top_processes")
+
+        else:
             tool = understand_command(command)
-               
-               if tool is None:
-                     return "Pia wewe uko na maswali mingi hio sijui joo"
 
-                     result = execute_tool(tool)
+            if tool is None:
+                return "Pia wewe uko na maswali mingi hio sijui joo"
 
-           save_log(command, result)
+            result = execute_tool(tool)
 
-return result
+        save_log(command, result)
+
+        return result
 

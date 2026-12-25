@@ -1,40 +1,44 @@
 import json 
+import sys
 
 from agent import MukiriAgent
 
 def main():
+    if "--cli" not in sys.argv:
+        from terminal_ui import launch_crt
+        launch_crt()
+        return
+
     agent = MukiriAgent()
 
-print ("\n============================")
-  print("\nHEHA   WAHIOOO")
-  print(" HEHA MONITORING SYSTEM")
-print ("\nType 'help' for the available commands. ")
+    print("\n============================")
+    print("   MUKIRI LOCAL")
+    print("   OFFLINE SYSTEM AGENT")
 
-while True:
-    try 
+    print("\n============================")
+    print("\nType 'help' for available commands")
 
-    command = input("\SEMAJE >")
-    if command.strip().lower() == "exit":
-        print("\nUmenizima sindio, nita kushow mimi ni nani")
-
-        break
-    response = agent.process(command)
-         print( json.dumps(
-            response,
-            indent=4,
-            default=str
-         )
-         if isinstance(response, (dict, list, tuple))
-         else response
-         )
-    except KeyboardInterrupt:
-
-        print("\nGODI BYE AM GOING ")
-             
-             break
-    except Exception as error:
-
-        print("\nAgent error":, error)
+    while True:
+        try:
+            command = input("\nSEMAJE >")
+            if command.strip().lower() == "exit":
+                print("\nUmenizima sindio, nita kushow mimi ni nani")
+                break
+            response = agent.process(command)
+            print(
+                json.dumps(
+                    response,
+                    indent=4,
+                    default=str
+                )
+                if isinstance(response, (dict, list, tuple))
+                else response
+            )
+        except KeyboardInterrupt:
+            print("\nGODI BYE AM GOING ")
+            break
+        except Exception as error:
+            print("\nAgent error:", error)
 
 if __name__ == "__main__":
 

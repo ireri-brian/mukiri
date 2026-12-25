@@ -50,7 +50,7 @@ def get_cpu_info():
 
 def get_ram_info():
 
-    ram = psutil.virtal_memory()
+    ram = psutil.virtual_memory()
 
     return {
         "total_gb": round(ram.total / 1024**3, 2),
@@ -65,7 +65,7 @@ def get_disk_info():
 
     for partition in psutil.disk_partitions():
 
-          try: 
+        try: 
             usage = psutil.disk_usage(partition.mountpoint)
 
             results.append ({
@@ -75,6 +75,7 @@ def get_disk_info():
                 "used_percent": usage.percent 
             })
     
-    except PermissionError:
-        continue
-return results
+        except PermissionError:
+            continue
+
+    return results
