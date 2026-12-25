@@ -10,6 +10,7 @@ from config import MONITOR_INTERVAL
 from core.analyzer import analyze_system
 from memory.database import save_snapshot
 from tools.battery import get_battery_info
+from tools.fps import get_fps_info
 from tools.monitor import take_snapshot
 from tools.network import get_network_info
 
@@ -36,6 +37,14 @@ WS_EX_TRANSPARENT = 0x00000020
 VK_CONTROL = 0x11
 VK_MENU = 0x12  # Alt
 VK_M = 0x4D
+VK_OEM_PLUS = 0xBB
+VK_OEM_MINUS = 0xBD
+VK_ADD = 0x6B       # Numpad +
+VK_SUBTRACT = 0x6D  # Numpad -
+
+MIN_ALPHA = 0.15
+MAX_ALPHA = 1.0
+ALPHA_STEP = 0.08
 
 
 def get_top_hwnd(root):
@@ -113,11 +122,14 @@ class MukiriCRTTerminal:
         self.cmd_history = []
         self.history_index = 0
 
+        self.base_alpha = IDLE_ALPHA
         self._current_alpha = IDLE_ALPHA
         self._target_alpha = IDLE_ALPHA
         self._drag_offset = (0, 0)
         self.click_through = True
         self._hotkey_was_down = False
+        self._plus_was_down = False
+        self._minus_was_down = False
 
         self.agent = MukiriAgent()
         self._build_ui()
@@ -160,6 +172,7 @@ class MukiriCRTTerminal:
         self.ram_var = tk.StringVar(value="RAM --.-%")
         self.disk_var = tk.StringVar(value="DISK --.-%")
         self.batt_var = tk.StringVar(value="BATT ---")
+        self.fps_var = tk.StringVar(value="--Hz")
         self.net_var = tk.StringVar(value="DN 0 B/s (0 B)  UP 0 B/s (0 B)")
         self.status_var = tk.StringVar(value="")
 
@@ -195,6 +208,15 @@ class MukiriCRTTerminal:
             textvariable=self.batt_var,
             bg=GLASS_BG,
             fg=TEXT_MAIN,
+            font=(FONT_FAMILY, 9, "bold"),
+            anchor="w"
+        ).pack(side=tk.LEFT, padx=(0, 14))
+
+        tk.Label(
+            self.line1,
+            textvariable=self.fps_var,
+            bg=GLASS_BG,
+            fg=TEXT_OK,
             font=(FONT_FAMILY, 9, "bold"),
             anchor="w"
         ).pack(side=tk.LEFT, padx=(0, 14))
@@ -315,14 +337,23 @@ class MukiriCRTTerminal:
         y = event.y_root - self._drag_offset[1]
         self.root.geometry(f"+{x}+{y}")
 
+    def _adjust_alpha(self, delta):
+        self.base_alpha = round(max(MIN_ALPHA, min(MAX_ALPHA, self.base_alpha + delta)), 2)
+        self._target_alpha = self.base_alpha
+        self._current_alpha = self.base_alpha
+        self.root.attributes("-alpha", self._current_alpha)
+        mode = "GHOST" if self.click_through else "INTERACTIVE"
+        self.ghost_label.configure(text=f"{mode} {int(round(self.base_alpha * 100))}% [Ctrl+Alt+M]")
+
     def _apply_click_through(self, enabled):
         self.click_through = enabled
         set_click_through(self.root, enabled)
+        pct = int(round(self.base_alpha * 100))
         if enabled:
-            self.ghost_label.configure(text="GHOST [Ctrl+Alt+M]", fg=TEXT_DIM)
+            self.ghost_label.configure(text=f"GHOST {pct}% [Ctrl+Alt+M]", fg=TEXT_DIM)
             self._set_hover_state(False)
         else:
-            self.ghost_label.configure(text="INTERACTIVE [Ctrl+Alt+M]", fg=ACCENT)
+            self.ghost_label.configure(text=f"INTERACTIVE {pct}% [Ctrl+Alt+M]", fg=ACCENT)
             self._set_hover_state(True)
             self.entry.focus_force()
 
@@ -331,14 +362,30 @@ class MukiriCRTTerminal:
             return
         try:
             user32 = ctypes.windll.user32
-            pressed = (
+            mods = (
                 (user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
                 and (user32.GetAsyncKeyState(VK_MENU) & 0x8000)
-                and (user32.GetAsyncKeyState(VK_M) & 0x8000)
             )
-            if pressed and not self._hotkey_was_down:
+            m_down = bool(mods and (user32.GetAsyncKeyState(VK_M) & 0x8000))
+            plus_down = bool(mods and (
+                (user32.GetAsyncKeyState(VK_OEM_PLUS) & 0x8000)
+                or (user32.GetAsyncKeyState(VK_ADD) & 0x8000)
+            ))
+            minus_down = bool(mods and (
+                (user32.GetAsyncKeyState(VK_OEM_MINUS) & 0x8000)
+                or (user32.GetAsyncKeyState(VK_SUBTRACT) & 0x8000)
+            ))
+
+            if m_down and not self._hotkey_was_down:
                 self._apply_click_through(not self.click_through)
-            self._hotkey_was_down = bool(pressed)
+            if plus_down and not self._plus_was_down:
+                self._adjust_alpha(ALPHA_STEP)
+            if minus_down and not self._minus_was_down:
+                self._adjust_alpha(-ALPHA_STEP)
+
+            self._hotkey_was_down = m_down
+            self._plus_was_down = plus_down
+            self._minus_was_down = minus_down
         except Exception:
             pass
         self.root.after(80, self._check_hotkey_loop)
@@ -362,7 +409,7 @@ class MukiriCRTTerminal:
         self.root.after(120, self._check_hover_loop)
 
     def _set_hover_state(self, hovering):
-        target = HOVER_ALPHA if hovering else IDLE_ALPHA
+        target = max(self.base_alpha, HOVER_ALPHA) if hovering else self.base_alpha
         border = GLASS_BORDER_HOVER if hovering else GLASS_BORDER
         self.shell.configure(highlightbackground=border)
         if abs(target - self._target_alpha) > 0.01:
@@ -419,9 +466,10 @@ class MukiriCRTTerminal:
                 analysis = analyze_system(data)
                 battery = get_battery_info()
                 network = get_network_info()
+                fps_info = get_fps_info()
 
                 if not self.stop_event.is_set():
-                    self.root.after(0, self._update_monitor_ui, data, analysis, battery, network)
+                    self.root.after(0, self._update_monitor_ui, data, analysis, battery, network, fps_info)
             except Exception as error:
                 if not self.stop_event.is_set():
                     self.root.after(0, self._append, f"\nMonitor error: {error}\n", "warn")
@@ -430,7 +478,7 @@ class MukiriCRTTerminal:
             if remaining > 0 and self.stop_event.wait(remaining):
                 break
 
-    def _update_monitor_ui(self, data, analysis, battery, network):
+    def _update_monitor_ui(self, data, analysis, battery, network, fps_info):
         cpu = data["cpu"]
         ram = data["ram"]
         disk = data["disk"]
@@ -441,11 +489,13 @@ class MukiriCRTTerminal:
         up_txt = network.get("up", "0 B/s")
         total_down = network.get("total_down", "0 B")
         total_up = network.get("total_up", "0 B")
+        fps_txt = fps_info.get("display", "--")
 
         self.cpu_var.set(f"CPU {ascii_bar(cpu, 8)} {cpu:5.1f}%")
         self.ram_var.set(f"RAM {ascii_bar(ram, 8)} {ram:5.1f}%")
         self.disk_var.set(f"DISK {disk:4.1f}%")
         self.batt_var.set(f"BATT {batt_txt}")
+        self.fps_var.set(fps_txt)
         self.net_var.set(f"DN {down_txt} ({total_down})  UP {up_txt} ({total_up})")
 
         status = analysis.get("status", "")

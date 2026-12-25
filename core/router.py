@@ -12,6 +12,7 @@ from tools.processes import (
 )
 
 from tools.battery import get_battery_info
+from tools.fps import get_fps_info
 from tools.network import get_network_info
 
 TOOLS = {
@@ -23,7 +24,8 @@ TOOLS = {
     "top_processes": get_top_memory_processes,
     "process_count": get_process_count,
     "battery": get_battery_info,
-    "network": get_network_info
+    "network": get_network_info,
+    "fps": get_fps_info
 }
 
 def execute_tool(tool_name):
@@ -69,5 +71,8 @@ def understand_command(command):
 
     elif "network" in command or "net" in command or "wifi" in command or "internet" in command:
         return "network"
+
+    elif "fps" in command or "refresh" in command or "hz" in command:
+        return "fps"
 
     return None 
