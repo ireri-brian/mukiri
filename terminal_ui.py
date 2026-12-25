@@ -1,3 +1,4 @@
+import ctypes
 import json
 import threading
 import time
@@ -13,18 +14,56 @@ from tools.monitor import take_snapshot
 from tools.network import get_network_info
 
 
-BG = "#040a04"
-BG_BAR = "#081408"
-FG = "#33ff33"
-FG_DIM = "#1b8f1b"
-FG_WARN = "#ffb000"
+# Liquid glass palette
+GLASS_BG = "#0c1218"
+GLASS_CARD = "#131c26"
+GLASS_BORDER = "#355068"
+GLASS_BORDER_HOVER = "#7dd3fc"
+TEXT_MAIN = "#e6f4ff"
+TEXT_DIM = "#8aa8c2"
+TEXT_OK = "#6ee7b7"
+TEXT_WARN = "#fbbf24"
+ACCENT = "#7dd3fc"
 FONT_FAMILY = "Consolas"
+
+IDLE_ALPHA = 0.55
+HOVER_ALPHA = 0.94
+
+# Win32 constants for click-through overlay
+GWL_EXSTYLE = -20
+WS_EX_LAYERED = 0x00080000
+WS_EX_TRANSPARENT = 0x00000020
+VK_CONTROL = 0x11
+VK_MENU = 0x12  # Alt
+VK_M = 0x4D
+
+
+def get_top_hwnd(root):
+    hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+    return hwnd if hwnd else root.winfo_id()
+
+
+def set_click_through(root, enabled):
+    """Toggle Win32 click-through so mouse events pass to apps underneath."""
+    try:
+        root.update_idletasks()
+        hwnd = get_top_hwnd(root)
+        user32 = ctypes.windll.user32
+        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if enabled:
+            new_style = style | WS_EX_LAYERED | WS_EX_TRANSPARENT
+        else:
+            new_style = (style | WS_EX_LAYERED) & ~WS_EX_TRANSPARENT
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
+        return True
+    except Exception:
+        return False
 
 
 def ascii_bar(percent, width=10):
     clamped = max(0, min(100, percent))
     filled = int(round((clamped / 100) * width))
-    return "[" + ("#" * filled) + ("-" * (width - filled)) + "]"
+    return "[" + ("█" * filled) + ("·" * (width - filled)) + "]"
 
 
 def format_battery_readout(battery):
@@ -38,22 +77,54 @@ def format_battery_readout(battery):
     return f"{pct}% | OFF {os_off} | GRD {grd_off}"
 
 
+def apply_windows_rounded_corners(root):
+    """Best-effort Windows 11 rounded corners for the floating glass overlay."""
+    try:
+        root.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        if hwnd:
+            DWMWA_WINDOW_CORNER_PREFERENCE = 33
+            DWMWCP_ROUND = ctypes.c_int(2)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                ctypes.byref(DWMWCP_ROUND),
+                ctypes.sizeof(DWMWCP_ROUND),
+            )
+    except Exception:
+        pass
+
+
 class MukiriCRTTerminal:
     def __init__(self, root):
         self.root = root
         self.root.title("MUKIRI")
-        self.root.geometry("640x400")
-        self.root.minsize(520, 300)
-        self.root.configure(bg=BG)
+        self.root.configure(bg=GLASS_BG)
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        self.root.attributes("-alpha", IDLE_ALPHA)
+
+        self.collapsed_height = 54
+        self.expanded_height = 260
+        self.output_open = False
 
         self.stop_event = threading.Event()
         self.stream_monitor = False
         self.cmd_history = []
         self.history_index = 0
 
+        self._current_alpha = IDLE_ALPHA
+        self._target_alpha = IDLE_ALPHA
+        self._drag_offset = (0, 0)
+        self.click_through = True
+        self._hotkey_was_down = False
+
         self.agent = MukiriAgent()
         self._build_ui()
-        self._print_boot_banner()
+        self._position_top_full(self.collapsed_height)
+        apply_windows_rounded_corners(self.root)
+        self._apply_click_through(True)
+        self._bind_hover_and_drag()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -63,111 +134,271 @@ class MukiriCRTTerminal:
         )
         self.monitor_thread.start()
 
-        self.entry.focus_set()
+        self.root.after(150, self._check_hover_loop)
+        self.root.after(100, self._check_hotkey_loop)
+
+    def _position_top_full(self, height):
+        screen_w = self.root.winfo_screenwidth()
+        self.root.geometry(f"{screen_w}x{height}+0+0")
 
     def _build_ui(self):
-        # Compact live telemetry strip
-        self.stats_frame = tk.Frame(self.root, bg=BG, highlightthickness=1, highlightbackground=FG_DIM)
-        self.stats_frame.pack(fill=tk.X, padx=8, pady=(8, 4))
+        # Outer glass border frame
+        self.shell = tk.Frame(
+            self.root,
+            bg=GLASS_BG,
+            highlightthickness=1,
+            highlightbackground=GLASS_BORDER,
+            highlightcolor=GLASS_BORDER_HOVER
+        )
+        self.shell.pack(fill=tk.BOTH, expand=True)
 
-        self.stats_var = tk.StringVar(value="CPU  [----------]  --.-%   RAM  [----------]  --.-%")
-        self.stats_var2 = tk.StringVar(value="DISK [----------]  --.-%   PROC ---   BATT ---")
-        self.net_var = tk.StringVar(value="NET  DN 0 B/s        UP 0 B/s")
+        # LINE 1: prioritized live telemetry spanning full screen width
+        self.line1 = tk.Frame(self.shell, bg=GLASS_BG)
+        self.line1.pack(fill=tk.X, padx=10, pady=(4, 1))
+
+        self.cpu_var = tk.StringVar(value="CPU --.-%")
+        self.ram_var = tk.StringVar(value="RAM --.-%")
+        self.disk_var = tk.StringVar(value="DISK --.-%")
+        self.batt_var = tk.StringVar(value="BATT ---")
+        self.net_var = tk.StringVar(value="DN 0 B/s (0 B)  UP 0 B/s (0 B)")
         self.status_var = tk.StringVar(value="")
 
         tk.Label(
-            self.stats_frame,
-            textvariable=self.stats_var,
-            bg=BG,
-            fg=FG,
-            font=(FONT_FAMILY, 10),
+            self.line1,
+            textvariable=self.cpu_var,
+            bg=GLASS_BG,
+            fg=TEXT_MAIN,
+            font=(FONT_FAMILY, 9, "bold"),
             anchor="w"
-        ).pack(fill=tk.X, padx=8, pady=(4, 0))
+        ).pack(side=tk.LEFT, padx=(0, 14))
 
         tk.Label(
-            self.stats_frame,
-            textvariable=self.stats_var2,
-            bg=BG,
-            fg=FG,
-            font=(FONT_FAMILY, 10),
-            anchor="w"
-        ).pack(fill=tk.X, padx=8, pady=(1, 0))
-
-        tk.Label(
-            self.stats_frame,
-            textvariable=self.net_var,
-            bg=BG,
-            fg=FG,
-            font=(FONT_FAMILY, 10),
-            anchor="w"
-        ).pack(fill=tk.X, padx=8, pady=(1, 0))
-
-        self.status_label = tk.Label(
-            self.stats_frame,
-            textvariable=self.status_var,
-            bg=BG,
-            fg=FG,
+            self.line1,
+            textvariable=self.ram_var,
+            bg=GLASS_BG,
+            fg=TEXT_MAIN,
             font=(FONT_FAMILY, 9),
             anchor="w"
-        )
-        self.status_label.pack(fill=tk.X, padx=8, pady=(1, 4))
-
-        # Terminal output area
-        self.output = scrolledtext.ScrolledText(
-            self.root,
-            bg=BG,
-            fg=FG,
-            insertbackground=FG,
-            selectbackground=FG,
-            selectforeground=BG,
-            font=(FONT_FAMILY, 10),
-            wrap=tk.WORD,
-            borderwidth=0,
-            highlightthickness=1,
-            highlightbackground=FG_DIM,
-            highlightcolor=FG,
-            state=tk.DISABLED
-        )
-        self.output.tag_configure("warn", foreground=FG_WARN)
-        self.output.tag_configure("dim", foreground=FG_DIM)
-        self.output.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
-
-        # Retro input line
-        input_frame = tk.Frame(self.root, bg=BG_BAR, highlightthickness=1, highlightbackground=FG)
-        input_frame.pack(fill=tk.X, padx=8, pady=(2, 8))
+        ).pack(side=tk.LEFT, padx=(0, 14))
 
         tk.Label(
-            input_frame,
-            text="SEMAJE > ",
-            bg=BG_BAR,
-            fg=FG,
-            font=(FONT_FAMILY, 10, "bold")
-        ).pack(side=tk.LEFT, padx=(6, 0), pady=4)
+            self.line1,
+            textvariable=self.disk_var,
+            bg=GLASS_BG,
+            fg=TEXT_DIM,
+            font=(FONT_FAMILY, 9),
+            anchor="w"
+        ).pack(side=tk.LEFT, padx=(0, 14))
+
+        tk.Label(
+            self.line1,
+            textvariable=self.batt_var,
+            bg=GLASS_BG,
+            fg=TEXT_MAIN,
+            font=(FONT_FAMILY, 9, "bold"),
+            anchor="w"
+        ).pack(side=tk.LEFT, padx=(0, 14))
+
+        tk.Label(
+            self.line1,
+            textvariable=self.net_var,
+            bg=GLASS_BG,
+            fg=ACCENT,
+            font=(FONT_FAMILY, 9),
+            anchor="w"
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        self.close_btn = tk.Label(
+            self.line1,
+            text="×",
+            bg=GLASS_BG,
+            fg=TEXT_DIM,
+            font=(FONT_FAMILY, 10, "bold"),
+            cursor="hand2",
+            padx=4
+        )
+        self.close_btn.pack(side=tk.RIGHT)
+        self.close_btn.bind("<Button-1>", lambda _e: self._on_close())
+
+        self.toggle_btn = tk.Label(
+            self.line1,
+            text="▾",
+            bg=GLASS_BG,
+            fg=TEXT_DIM,
+            font=(FONT_FAMILY, 9),
+            cursor="hand2",
+            padx=4
+        )
+        self.toggle_btn.pack(side=tk.RIGHT)
+        self.toggle_btn.bind("<Button-1>", lambda _e: self._toggle_output())
+
+        self.ghost_label = tk.Label(
+            self.line1,
+            text="GHOST [Ctrl+Alt+M]",
+            bg=GLASS_BG,
+            fg=TEXT_DIM,
+            font=(FONT_FAMILY, 8),
+            padx=6
+        )
+        self.ghost_label.pack(side=tk.RIGHT)
+
+        # LINE 2: command input on left + status/Swahili message on right
+        self.line2 = tk.Frame(self.shell, bg=GLASS_CARD)
+        self.line2.pack(fill=tk.X, padx=10, pady=(1, 4))
+
+        tk.Label(
+            self.line2,
+            text="SEMAJE >",
+            bg=GLASS_CARD,
+            fg=ACCENT,
+            font=(FONT_FAMILY, 9, "bold")
+        ).pack(side=tk.LEFT, padx=(6, 4), pady=2)
 
         self.entry = tk.Entry(
-            input_frame,
-            bg=BG_BAR,
-            fg=FG,
-            insertbackground=FG,
-            insertwidth=8,
-            insertontime=550,
-            insertofftime=350,
-            selectbackground=FG,
-            selectforeground=BG,
-            font=(FONT_FAMILY, 10),
+            self.line2,
+            bg=GLASS_CARD,
+            fg=TEXT_MAIN,
+            insertbackground=ACCENT,
+            insertwidth=2,
+            selectbackground=ACCENT,
+            selectforeground=GLASS_BG,
+            font=(FONT_FAMILY, 9),
             relief=tk.FLAT,
             borderwidth=0
         )
-        self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6), pady=4)
+        self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 12), pady=2)
         self.entry.bind("<Return>", self._on_submit)
         self.entry.bind("<Up>", self._on_history_up)
         self.entry.bind("<Down>", self._on_history_down)
+        self.entry.bind("<Button-1>", lambda _e: self.entry.focus_force())
 
-    def _print_boot_banner(self):
-        self._append(
-            f"{self.agent.name} NIKO ONLINE SASA\n"
-            "Type 'help' for available commands\n\n"
+        self.status_label = tk.Label(
+            self.line2,
+            textvariable=self.status_var,
+            bg=GLASS_CARD,
+            fg=TEXT_OK,
+            font=(FONT_FAMILY, 8),
+            anchor="e"
         )
+        self.status_label.pack(side=tk.RIGHT, padx=(8, 6), pady=2)
+
+        # Expandable output drawer (hidden until toggled or a command runs)
+        self.output = scrolledtext.ScrolledText(
+            self.shell,
+            bg=GLASS_CARD,
+            fg=TEXT_MAIN,
+            insertbackground=ACCENT,
+            selectbackground=ACCENT,
+            selectforeground=GLASS_BG,
+            font=(FONT_FAMILY, 9),
+            wrap=tk.WORD,
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=GLASS_BORDER,
+            state=tk.DISABLED
+        )
+        self.output.tag_configure("warn", foreground=TEXT_WARN)
+        self.output.tag_configure("dim", foreground=TEXT_DIM)
+
+    def _bind_hover_and_drag(self):
+        self.line1.bind("<ButtonPress-1>", self._start_drag)
+        self.line1.bind("<B1-Motion>", self._on_drag)
+
+    def _start_drag(self, event):
+        self._drag_offset = (
+            event.x_root - self.root.winfo_x(),
+            event.y_root - self.root.winfo_y(),
+        )
+
+    def _on_drag(self, event):
+        x = event.x_root - self._drag_offset[0]
+        y = event.y_root - self._drag_offset[1]
+        self.root.geometry(f"+{x}+{y}")
+
+    def _apply_click_through(self, enabled):
+        self.click_through = enabled
+        set_click_through(self.root, enabled)
+        if enabled:
+            self.ghost_label.configure(text="GHOST [Ctrl+Alt+M]", fg=TEXT_DIM)
+            self._set_hover_state(False)
+        else:
+            self.ghost_label.configure(text="INTERACTIVE [Ctrl+Alt+M]", fg=ACCENT)
+            self._set_hover_state(True)
+            self.entry.focus_force()
+
+    def _check_hotkey_loop(self):
+        if self.stop_event.is_set():
+            return
+        try:
+            user32 = ctypes.windll.user32
+            pressed = (
+                (user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
+                and (user32.GetAsyncKeyState(VK_MENU) & 0x8000)
+                and (user32.GetAsyncKeyState(VK_M) & 0x8000)
+            )
+            if pressed and not self._hotkey_was_down:
+                self._apply_click_through(not self.click_through)
+            self._hotkey_was_down = bool(pressed)
+        except Exception:
+            pass
+        self.root.after(80, self._check_hotkey_loop)
+
+    def _check_hover_loop(self):
+        if self.stop_event.is_set():
+            return
+        try:
+            if not self.click_through:
+                self._set_hover_state(True)
+            else:
+                px, py = self.root.winfo_pointerxy()
+                rx = self.root.winfo_rootx()
+                ry = self.root.winfo_rooty()
+                rw = self.root.winfo_width()
+                rh = self.root.winfo_height()
+                inside = (rx <= px <= rx + rw) and (ry <= py <= ry + rh)
+                self._set_hover_state(inside)
+        except tk.TclError:
+            return
+        self.root.after(120, self._check_hover_loop)
+
+    def _set_hover_state(self, hovering):
+        target = HOVER_ALPHA if hovering else IDLE_ALPHA
+        border = GLASS_BORDER_HOVER if hovering else GLASS_BORDER
+        self.shell.configure(highlightbackground=border)
+        if abs(target - self._target_alpha) > 0.01:
+            self._target_alpha = target
+            self._animate_alpha()
+
+    def _animate_alpha(self):
+        if self.stop_event.is_set():
+            return
+        diff = self._target_alpha - self._current_alpha
+        if abs(diff) <= 0.03:
+            self._current_alpha = self._target_alpha
+            self.root.attributes("-alpha", self._current_alpha)
+            return
+        self._current_alpha += diff * 0.35
+        self.root.attributes("-alpha", round(self._current_alpha, 3))
+        self.root.after(25, self._animate_alpha)
+
+    def _set_output_open(self, open_state):
+        if self.output_open == open_state:
+            return
+        self.output_open = open_state
+        x = self.root.winfo_x()
+        y = self.root.winfo_y()
+        w = self.root.winfo_width()
+        if open_state:
+            self.output.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 8))
+            self.toggle_btn.configure(text="▴")
+            self.root.geometry(f"{w}x{self.expanded_height}+{x}+{y}")
+        else:
+            self.output.pack_forget()
+            self.toggle_btn.configure(text="▾")
+            self.root.geometry(f"{w}x{self.collapsed_height}+{x}+{y}")
+
+    def _toggle_output(self):
+        self._set_output_open(not self.output_open)
 
     def _append(self, text, tag=None):
         self.output.configure(state=tk.NORMAL)
@@ -211,21 +442,17 @@ class MukiriCRTTerminal:
         total_down = network.get("total_down", "0 B")
         total_up = network.get("total_up", "0 B")
 
-        self.stats_var.set(
-            f"CPU  {ascii_bar(cpu)} {cpu:5.1f}%   RAM  {ascii_bar(ram)} {ram:5.1f}%"
-        )
-        self.stats_var2.set(
-            f"DISK {ascii_bar(disk)} {disk:5.1f}%   PROC {procs:<4d}  BATT {batt_txt}"
-        )
-        self.net_var.set(
-            f"NET  DN {down_txt} ({total_down})   UP {up_txt} ({total_up})"
-        )
+        self.cpu_var.set(f"CPU {ascii_bar(cpu, 8)} {cpu:5.1f}%")
+        self.ram_var.set(f"RAM {ascii_bar(ram, 8)} {ram:5.1f}%")
+        self.disk_var.set(f"DISK {disk:4.1f}%")
+        self.batt_var.set(f"BATT {batt_txt}")
+        self.net_var.set(f"DN {down_txt} ({total_down})  UP {up_txt} ({total_up})")
 
         status = analysis.get("status", "")
         is_warn = status == "WARNING"
         msg = analysis.get("message", "")
         self.status_var.set(f"{status} // {msg}" if status else msg)
-        self.status_label.configure(fg=FG_WARN if is_warn else FG)
+        self.status_label.configure(fg=TEXT_WARN if is_warn else TEXT_OK)
 
         if self.stream_monitor:
             line = (
@@ -256,6 +483,7 @@ class MukiriCRTTerminal:
         self.entry.delete(0, tk.END)
         cleaned = command.strip().lower()
 
+        self._set_output_open(True)
         self._append(f"\nSEMAJE > {command}\n")
         if command.strip():
             self.cmd_history.append(command)
@@ -271,6 +499,7 @@ class MukiriCRTTerminal:
             self.output.configure(state=tk.NORMAL)
             self.output.delete("1.0", tk.END)
             self.output.configure(state=tk.DISABLED)
+            self._set_output_open(False)
             return
 
         if cleaned == "monitor":
