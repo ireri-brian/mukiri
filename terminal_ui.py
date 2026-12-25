@@ -27,7 +27,7 @@ TEXT_WARN = "#fbbf24"
 ACCENT = "#7dd3fc"
 FONT_FAMILY = "Consolas"
 
-IDLE_ALPHA = 0.55
+IDLE_ALPHA = 0.25
 HOVER_ALPHA = 0.94
 
 # Win32 constants for click-through overlay
@@ -151,7 +151,9 @@ class MukiriCRTTerminal:
 
     def _position_top_full(self, height):
         screen_w = self.root.winfo_screenwidth()
-        self.root.geometry(f"{screen_w}x{height}+0+0")
+        right_clearance = 160  # Leave room for window minimize/maximize/close buttons
+        w = max(480, screen_w - right_clearance)
+        self.root.geometry(f"{w}x{height}+0+0")
 
     def _build_ui(self):
         # Outer glass border frame
