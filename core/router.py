@@ -11,8 +11,7 @@ from tools.processes import (
     get_process_count
 )
 
-from tools.battery import 
-get_battery_info
+from tools.battery import get_battery_info
 
 TOOLS = {
     "system": get_system_info,
@@ -66,5 +65,5 @@ def understand_command(command):
 
        elif "system" in command or "this computer" in command or "pc" in command:
            return "system"
-           
+
 return None 

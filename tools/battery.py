@@ -5,7 +5,7 @@ def get_battery_info():
 
     if battery is None :
         return {
-            "available": False
+            "available": False,
             "message": "buda buy betta uwache mchezo , dont change the message please"
         }
 

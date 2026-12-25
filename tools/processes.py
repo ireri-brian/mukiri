@@ -8,7 +8,7 @@ def get_running_processes():
 
         try: 
             processes.append(process.info)
-               except (psutil.NoSuchProcess,psutil.AccessDenied):
+               except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
     return processes
 
@@ -27,4 +27,3 @@ def get_top_memory_processes(limit=30):
 def get_process_count():
 
     return len(psutil.pids())
-    

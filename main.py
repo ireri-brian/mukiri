@@ -6,7 +6,7 @@ def main():
     agent = MukiriAgent()
 
 print ("\n============================")
-  print("HEHA   WAHIOOO")
+  print("\nHEHA   WAHIOOO")
   print(" HEHA MONITORING SYSTEM")
 print ("\nType 'help' for the available commands. ")
 
